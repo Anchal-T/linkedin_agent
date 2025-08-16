@@ -4,6 +4,9 @@ from appwrite.client import Client
 from appwrite.services.databases import Databases
 from appwrite.services.databases import Databases
 from appwrite.services.databases import Databases
+from dotenv import load_dotenv
+
+load_dotenv()
 
 endpoint = os.environ.get("APPWRITE_ENDPOINT", "")
 project_id = os.environ.get("APPWRITE_PROJECT_ID", "")
@@ -86,13 +89,13 @@ def ensure_collections():
             t = spec.get("type")
             try:
                 if t == "string":
-                    db.create_string_attribute(database_id, col_id, key=name, size=8192, required=spec.get("required", False))
+                    db.create_string_attribute(database_id, col_id, key=name, size=1000, required=spec.get("required", False))
                 elif t == "integer":
                     db.create_integer_attribute(database_id, col_id, key=name, required=spec.get("required", False))
                 elif t == "datetime":
                     db.create_datetime_attribute(database_id, col_id, key=name, required=spec.get("required", False))
                 elif t == "array" and spec.get("elements") == "string":
-                    db.create_string_attribute(database_id, col_id, key=name, size=8192, required=False, array=True)
+                    db.create_string_attribute(database_id, col_id, key=name, size=1000, required=False, array=True)
                 else:
                     print(f"Skip unsupported type for {name}: {t}")
             except Exception as e:

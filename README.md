@@ -6,7 +6,7 @@ What’s included
 - Appwrite Functions (Python): `functions/sync_profile`, `functions/generate_post`, `functions/publish_post`
 - Static frontend: `frontend/` with login, generate, edit, and publish (stub)
 - Setup script: `scripts/setup_appwrite.py` to create collections/attributes
-- `.env.example` updated with Appwrite and OpenAI variables
+- `.env.example` updated with Appwrite and Google Gemini variables
 
 Quick start
 - Configure LinkedIn OAuth provider in Appwrite Console (callback to your frontend URL)
@@ -17,7 +17,7 @@ Quick start
 
 Notes
 - `publish_post` currently only marks the document as posted. Integrate the LinkedIn API to actually post and record the URN.
-- `generate_post` uses OpenAI if an API key is provided, otherwise returns a template.
+- `generate_post` uses Google Gemini via LangChain if a GOOGLE_API_KEY is provided, otherwise returns a template.
 
 Phase coverage
 - Phase 1: Appwrite project setup, collections, auth via Appwrite, profile sync function, AI generate function

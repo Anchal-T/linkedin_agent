@@ -145,7 +145,7 @@ This plan replaces the custom Python backend (FastAPI, PostgreSQL, Celery) with 
     * **Database**: Appwrite Databases
     * **Business Logic**: Appwrite Functions (Python runtime)
     * **Scheduling**: Appwrite Functions (CRON Triggers)
-* **AI**: LangChain + OpenAI GPT-4 (or similar) running inside Appwrite Functions.
+* **AI**: LangChain + Google Gemini (e.g., gemini-2.5-flash) running inside Appwrite Functions.
 * **Frontend**: Next.js (App Router) or React, using the **Appwrite Web SDK**.
 * **Infra**: Appwrite Cloud or a self-hosted Docker instance of Appwrite.
 
