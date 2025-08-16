@@ -1,0 +1,45 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LinkedIn Agent (Appwrite)</title>
+    <style>
+      body { font-family: system-ui, Segoe UI, Arial, sans-serif; margin: 2rem; }
+      .row { display: flex; gap: 1rem; align-items: center; }
+      textarea { width: 100%; min-height: 140px; }
+      .card { border: 1px solid #ddd; padding: 1rem; border-radius: 8px; margin: 1rem 0; }
+      .btn { padding: 0.5rem 0.75rem; border: 1px solid #888; border-radius: 6px; background: #f3f3f3; cursor: pointer; }
+      .btn.primary { background: #2563eb; color: white; border-color: #2563eb; }
+      .muted { color: #666; }
+      #status { margin-left: 8px; }
+      .grid { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/appwrite@13.0.0"></script>
+    <script src="./config.js"></script>
+    <script defer src="./app.js"></script>
+  </head>
+  <body>
+    <h1>LinkedIn Agent</h1>
+    <div class="row">
+      <button id="login" class="btn primary">Login with LinkedIn</button>
+      <button id="logout" class="btn">Logout</button>
+      <span id="status" class="muted">Not logged in</span>
+    </div>
+
+    <div class="card">
+      <h3>Generate Draft</h3>
+      <div class="row">
+        <input id="topic" placeholder="Topic (e.g., AI in marketing)" style="flex: 1; padding: 0.5rem" />
+        <button id="generate" class="btn primary">Generate</button>
+      </div>
+      <p class="muted">Uses an Appwrite Function to generate a concise LinkedIn post draft.</p>
+      <textarea id="editor" placeholder="Your draft appears here..."></textarea>
+      <div class="row">
+        <button id="saveDraft" class="btn">Save Draft</button>
+        <button id="publish" class="btn primary">Publish</button>
+        <span id="opStatus" class="muted"></span>
+      </div>
+    </div>
+  </body>
+</html>
