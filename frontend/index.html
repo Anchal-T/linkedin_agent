@@ -3,41 +3,191 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>LinkedIn Agent (Local Backend)</title>
+    <title>LinkedIn Agent - Enhanced</title>
     <style>
-      body { font-family: system-ui, Segoe UI, Arial, sans-serif; margin: 2rem; }
+      body { font-family: system-ui, Segoe UI, Arial, sans-serif; margin: 2rem; max-width: 1200px; }
       .row { display: flex; gap: 1rem; align-items: center; }
+      .column { display: flex; flex-direction: column; gap: 0.5rem; }
       textarea { width: 100%; min-height: 140px; }
       .card { border: 1px solid #ddd; padding: 1rem; border-radius: 8px; margin: 1rem 0; }
       .btn { padding: 0.5rem 0.75rem; border: 1px solid #888; border-radius: 6px; background: #f3f3f3; cursor: pointer; }
       .btn.primary { background: #2563eb; color: white; border-color: #2563eb; }
+      .btn.secondary { background: #059669; color: white; border-color: #059669; }
+      .btn.warning { background: #d97706; color: white; border-color: #d97706; }
       .muted { color: #666; }
+      .success { color: #059669; }
+      .error { color: #dc2626; }
       #status { margin-left: 8px; }
-      .grid { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+      .full-width { grid-column: 1 / -1; }
+      select, input { padding: 0.5rem; border: 1px solid #ddd; border-radius: 4px; }
+      .hashtags { font-size: 0.9em; color: #0066cc; margin-top: 0.5rem; }
+      .analytics-card { background: #f8fafc; border-left: 4px solid #2563eb; }
+      .stat { text-align: center; }
+      .stat-value { font-size: 1.5em; font-weight: bold; color: #2563eb; }
+      .stat-label { font-size: 0.8em; color: #666; }
+      .ab-variant { border: 2px dashed #ddd; padding: 1rem; margin: 0.5rem 0; }
+      .variant-a { border-color: #059669; }
+      .variant-b { border-color: #d97706; }
+      .tabs { display: flex; border-bottom: 1px solid #ddd; margin-bottom: 1rem; }
+      .tab { padding: 0.75rem 1rem; cursor: pointer; border-bottom: 2px solid transparent; }
+      .tab.active { border-bottom-color: #2563eb; color: #2563eb; font-weight: bold; }
+      .tab-content { display: none; }
+      .tab-content.active { display: block; }
     </style>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script src="./config.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
-    <h1>LinkedIn Agent</h1>
+    <h1>LinkedIn Agent - Enhanced</h1>
     <div class="row">
       <button id="login" class="btn primary">Login</button>
       <button id="logout" class="btn">Logout</button>
       <span id="status" class="muted">Not logged in</span>
     </div>
 
-    <div class="card">
-      <h3>Generate Draft</h3>
-      <div class="row">
-        <input id="topic" placeholder="Topic (e.g., AI in marketing)" style="flex: 1; padding: 0.5rem" />
-        <button id="generate" class="btn primary">Generate</button>
+    <!-- Navigation Tabs -->
+    <div class="tabs">
+      <div class="tab active" data-tab="generate">Generate Content</div>
+      <div class="tab" data-tab="schedule">Content Calendar</div>
+      <div class="tab" data-tab="analytics">Analytics</div>
+      <div class="tab" data-tab="ab-test">A/B Testing</div>
+    </div>
+
+    <!-- Generate Content Tab -->
+    <div class="tab-content active" id="generate-tab">
+      <div class="card">
+        <h3>Generate LinkedIn Post</h3>
+        <div class="grid">
+          <div class="column">
+            <label>Topic:</label>
+            <input id="topic" placeholder="AI in marketing, industry trends, etc." />
+          </div>
+          <div class="column">
+            <label>Tone:</label>
+            <select id="tone">
+              <option value="professional">Professional</option>
+              <option value="casual">Casual</option>
+              <option value="thought-leadership">Thought Leadership</option>
+              <option value="storytelling">Storytelling</option>
+            </select>
+          </div>
+          <div class="column">
+            <label>Length:</label>
+            <select id="length">
+              <option value="short">Short (150 words)</option>
+              <option value="medium">Medium (250 words)</option>
+              <option value="long">Long (400 words)</option>
+            </select>
+          </div>
+          <div class="column">
+            <label>
+              <input type="checkbox" id="includeResearch" /> Include Industry Research
+            </label>
+          </div>
+        </div>
+        <div class="row" style="margin-top: 1rem;">
+          <button id="generate" class="btn primary">Generate Enhanced Post</button>
+          <button id="generateAB" class="btn secondary">Generate A/B Test</button>
+        </div>
+        <p class="muted">Enhanced AI with brand voice, hashtag optimization, and optional industry research.</p>
+        
+        <div id="generatedContent" style="display: none;">
+          <textarea id="editor" placeholder="Your draft appears here..."></textarea>
+          <div id="hashtags" class="hashtags"></div>
+          <div id="metadata" class="muted" style="margin-top: 0.5rem;"></div>
+          <div class="row" style="margin-top: 1rem;">
+            <button id="saveDraft" class="btn">Save Draft</button>
+            <button id="publish" class="btn primary">Publish Now</button>
+            <button id="scheduleBtn" class="btn secondary">Schedule</button>
+            <span id="opStatus" class="muted"></span>
+          </div>
+          
+          <!-- Schedule Modal -->
+          <div id="scheduleModal" style="display: none; margin-top: 1rem; padding: 1rem; border: 1px solid #ddd; border-radius: 8px;">
+            <h4>Schedule Post</h4>
+            <div class="row">
+              <input type="datetime-local" id="scheduleDateTime" />
+              <button id="confirmSchedule" class="btn primary">Schedule</button>
+              <button id="cancelSchedule" class="btn">Cancel</button>
+            </div>
+          </div>
+        </div>
       </div>
-      <p class="muted">Uses the local backend API to generate a concise LinkedIn post draft.</p>
-      <textarea id="editor" placeholder="Your draft appears here..."></textarea>
-      <div class="row">
-        <button id="saveDraft" class="btn">Save Draft</button>
-        <button id="publish" class="btn primary">Publish</button>
-        <span id="opStatus" class="muted"></span>
+    </div>
+
+    <!-- Content Calendar Tab -->
+    <div class="tab-content" id="schedule-tab">
+      <div class="card">
+        <h3>Content Calendar</h3>
+        <p class="muted">View and manage your scheduled posts</p>
+        <div id="scheduledPosts">
+          <p class="muted">Loading scheduled posts...</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Analytics Tab -->
+    <div class="tab-content" id="analytics-tab">
+      <div class="card analytics-card">
+        <h3>Performance Analytics</h3>
+        <div id="analyticsOverview" class="grid">
+          <div class="stat">
+            <div class="stat-value" id="totalPosts">0</div>
+            <div class="stat-label">Total Posts</div>
+          </div>
+          <div class="stat">
+            <div class="stat-value" id="totalLikes">0</div>
+            <div class="stat-label">Total Likes</div>
+          </div>
+          <div class="stat">
+            <div class="stat-value" id="totalComments">0</div>
+            <div class="stat-label">Total Comments</div>
+          </div>
+          <div class="stat">
+            <div class="stat-value" id="totalReach">0</div>
+            <div class="stat-label">Total Reach</div>
+          </div>
+        </div>
+      </div>
+      
+      <div class="card">
+        <h4>Recent Posts Performance</h4>
+        <div id="recentPosts"></div>
+      </div>
+      
+      <div class="card">
+        <h4>Engagement Chart</h4>
+        <canvas id="engagementChart" width="400" height="200"></canvas>
+      </div>
+    </div>
+
+    <!-- A/B Testing Tab -->
+    <div class="tab-content" id="ab-test-tab">
+      <div class="card">
+        <h3>A/B Testing</h3>
+        <p class="muted">Generate and compare two post variations</p>
+        <div id="abTestResults" style="display: none;">
+          <h4>Test Variants</h4>
+          <div class="grid">
+            <div class="ab-variant variant-a">
+              <h5>Variant A (Professional)</h5>
+              <div id="variantAContent"></div>
+              <div id="variantAHashtags" class="hashtags"></div>
+              <button id="publishA" class="btn primary">Publish A</button>
+            </div>
+            <div class="ab-variant variant-b">
+              <h5>Variant B (Storytelling)</h5>
+              <div id="variantBContent"></div>
+              <div id="variantBHashtags" class="hashtags"></div>
+              <button id="publishB" class="btn warning">Publish B</button>
+            </div>
+          </div>
+          <div style="margin-top: 1rem; text-align: center;">
+            <p class="muted">Choose one variant to publish and track its performance</p>
+          </div>
+        </div>
       </div>
     </div>
   </body>

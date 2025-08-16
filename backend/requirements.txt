@@ -2,3 +2,8 @@ flask
 flask-cors
 langchain-google-genai
 langchain-core
+requests
+apscheduler
+newsapi-python
+langgraph
+langchain-community
