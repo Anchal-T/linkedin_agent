@@ -1,53 +1,417 @@
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, g
 from flask_cors import CORS
 import os
-import json
-from datetime import datetime, timedelta
-import uuid
-import requests
-import threading
 import time
+from datetime import datetime, timedelta
+from contextlib import contextmanager
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
-# LLM: Google Gemini via LangChain
-_use_llm = False
-try:
-    from langchain_google_genai import ChatGoogleGenerativeAI
-    from langchain_core.prompts import ChatPromptTemplate
-    from langchain_core.output_parsers import StrOutputParser
-    _use_llm = True
-except Exception:
-    _use_llm = False
+# Import production-ready components
+from .config import config
+from .logging_config import setup_logging, get_logger, log_request_info, log_error
+from .security import (
+    require_auth, require_rate_limit, validate_request_data,
+    add_security_headers, ValidationError, AuthenticationError,
+    generate_jwt_token
+)
+from .models import (
+    create_tables, get_db_session, User, Post, Profile, Analytics,
+    UserRepository, PostRepository
+)
+from .services import ServiceFactory
 
-# News API
-_use_news = False
-try:
-    from newsapi import NewsApiClient
-    _use_news = True
-except Exception:
-    _use_news = False
+# Setup logging
+setup_logging()
+logger = get_logger(__name__)
 
+# Initialize Flask app
 app = Flask(__name__)
-CORS(app)  # Enable CORS for frontend connections
 
-# In-memory storage (replace with actual database in production)
-users = {}
-profiles = {}
-posts = {}
-analytics = {}
+# Configuration
+app.config['SECRET_KEY'] = config.security.secret_key
+app.config['MAX_CONTENT_LENGTH'] = config.security.max_content_length
+
+# CORS configuration
+CORS(app, origins=config.security.cors_origins)
+
+# Initialize database
+create_tables()
 
 # Initialize scheduler
 scheduler = BackgroundScheduler()
 scheduler.start()
 
-def _get_env(name: str, default: str = "") -> str:
-    return os.environ.get(name, default)
+# Service instances
+content_service = ServiceFactory.get_content_service()
+analytics_service = ServiceFactory.get_analytics_service()
 
-def _get_industry_news(industry: str, limit: int = 3) -> list:
-    """Fetch recent news for a specific industry"""
-    if not _use_news:
-        return []
+# Middleware
+@app.before_request
+def before_request():
+    """Pre-request processing"""
+    g.start_time = time.time()
+    
+    # Log request
+    logger.debug(f"Request: {request.method} {request.url}")
+
+@app.after_request
+def after_request(response):
+    """Post-request processing"""
+    # Add security headers
+    response = add_security_headers(response)
+    
+    # Log request completion
+    response_time = time.time() - g.get('start_time', time.time())
+    log_request_info(request, response.status_code, response_time)
+    
+    return response
+
+@app.errorhandler(ValidationError)
+def handle_validation_error(error):
+    """Handle validation errors"""
+    logger.warning(f"Validation error: {error}")
+    return jsonify({"error": str(error)}), 400
+
+@app.errorhandler(AuthenticationError)
+def handle_auth_error(error):
+    """Handle authentication errors"""
+    logger.warning(f"Authentication error: {error}")
+    return jsonify({"error": "Authentication failed"}), 401
+
+@app.errorhandler(Exception)
+def handle_general_error(error):
+    """Handle general errors"""
+    log_error(error, {"url": request.url, "method": request.method})
+    
+    if config.debug:
+        return jsonify({"error": str(error)}), 500
+    else:
+        return jsonify({"error": "Internal server error"}), 500
+
+# Health check and monitoring endpoints
+@app.route('/health')
+def health_check():
+    """Health check endpoint"""
+    return jsonify({
+        "status": "healthy",
+        "timestamp": datetime.utcnow().isoformat(),
+        "version": "1.0.0",
+        "environment": config.environment
+    })
+
+@app.route('/health/detailed')
+def detailed_health_check():
+    """Detailed health check with dependencies"""
+    health_status = {
+        "status": "healthy",
+        "timestamp": datetime.utcnow().isoformat(),
+        "version": "1.0.0",
+        "environment": config.environment,
+        "dependencies": {
+            "database": "healthy",
+            "llm_service": "healthy" if content_service.llm_service.enabled else "unavailable",
+            "news_service": "healthy" if content_service.news_service.enabled else "unavailable"
+        }
+    }
+    
+    # Check database connection
+    try:
+        with get_db_session() as session:
+            session.execute("SELECT 1")
+    except Exception as e:
+        health_status["dependencies"]["database"] = "unhealthy"
+        health_status["status"] = "degraded"
+        logger.error(f"Database health check failed: {e}")
+    
+    status_code = 200 if health_status["status"] == "healthy" else 503
+    return jsonify(health_status), status_code
+
+@app.route('/metrics')
+def metrics():
+    """Basic metrics endpoint"""
+    # In production, this would integrate with Prometheus or similar
+    return jsonify({
+        "requests_total": "N/A",  # Would track this in production
+        "response_time_avg": "N/A",
+        "error_rate": "N/A",
+        "active_users": "N/A"
+    })
+
+# Authentication endpoints
+@app.route('/api/auth/login', methods=['POST'])
+@validate_request_data({
+    "required": ["email"],
+    "fields": {
+        "email": {"type": "string", "length": {"min": 5, "max": 100}},
+        "password": {"type": "string", "length": {"min": 1, "max": 100}}
+    }
+})
+@require_rate_limit("10/minute")
+def login():
+    """User login endpoint"""
+    data = g.validated_data
+    
+    try:
+        with get_db_session() as session:
+            user_repo = UserRepository(session)
+            user = user_repo.get_by_email(data["email"])
+            
+            if not user:
+                # For demo purposes, create user if not exists
+                user = user_repo.create(
+                    email=data["email"],
+                    name=data.get("name", data["email"].split("@")[0])
+                )
+                logger.info(f"Created new user: {user.id}")
+            
+            # Generate JWT token
+            token = generate_jwt_token(user.id)
+            
+            return jsonify({
+                "token": token,
+                "user": {
+                    "id": user.id,
+                    "email": user.email,
+                    "name": user.name
+                }
+            })
+            
+    except Exception as e:
+        log_error(e, {"action": "login", "email": data["email"]})
+        return jsonify({"error": "Login failed"}), 500
+
+# Content generation endpoints
+@app.route('/api/generate', methods=['POST'])
+@require_auth
+@validate_request_data({
+    "required": ["topic", "tone", "length"],
+    "fields": {
+        "topic": {"type": "string", "length": {"min": 1, "max": 200}},
+        "tone": {"type": "string"},
+        "length": {"type": "string"},
+        "includeResearch": {"type": "boolean"}
+    }
+})
+@require_rate_limit("20/hour")
+def generate_content():
+    """Generate LinkedIn content"""
+    data = g.validated_data
+    user_id = g.current_user_id
+    
+    try:
+        with get_db_session() as session:
+            result = content_service.generate_enhanced_content(
+                user_id=user_id,
+                topic=data["topic"],
+                tone=data["tone"],
+                length=data["length"],
+                include_research=data.get("includeResearch", False),
+                session=session
+            )
+            
+            logger.info(f"Content generated for user {user_id}")
+            return jsonify(result)
+            
+    except Exception as e:
+        log_error(e, {"action": "generate_content", "user_id": user_id})
+        return jsonify({"error": "Content generation failed"}), 500
+
+@app.route('/api/generate/ab-test', methods=['POST'])
+@require_auth
+@validate_request_data({
+    "required": ["topic", "tone", "length"],
+    "fields": {
+        "topic": {"type": "string", "length": {"min": 1, "max": 200}},
+        "tone": {"type": "string"},
+        "length": {"type": "string"},
+        "includeResearch": {"type": "boolean"}
+    }
+})
+@require_rate_limit("10/hour")
+def generate_ab_test():
+    """Generate A/B test variants"""
+    data = g.validated_data
+    user_id = g.current_user_id
+    
+    try:
+        with get_db_session() as session:
+            result = content_service.generate_ab_test_variants(
+                user_id=user_id,
+                topic=data["topic"],
+                tone=data["tone"],
+                length=data["length"],
+                include_research=data.get("includeResearch", False),
+                session=session
+            )
+            
+            logger.info(f"A/B test variants generated for user {user_id}")
+            return jsonify(result)
+            
+    except Exception as e:
+        log_error(e, {"action": "generate_ab_test", "user_id": user_id})
+        return jsonify({"error": "A/B test generation failed"}), 500
+
+# Post management endpoints
+@app.route('/api/posts', methods=['POST'])
+@require_auth
+@validate_request_data({
+    "required": ["content"],
+    "fields": {
+        "content": {"type": "string", "length": {"min": 1, "max": 3000}},
+        "hashtags": {"type": "list"},
+        "scheduledFor": {"type": "string"},
+        "isABTest": {"type": "boolean"},
+        "variant": {"type": "string"},
+        "abTestGroupId": {"type": "string"}
+    }
+})
+def create_post():
+    """Create new post"""
+    data = g.validated_data
+    user_id = g.current_user_id
+    
+    try:
+        with get_db_session() as session:
+            post_repo = PostRepository(session)
+            
+            # Parse scheduled time if provided
+            scheduled_for = None
+            if data.get("scheduledFor"):
+                scheduled_for = datetime.fromisoformat(data["scheduledFor"].replace("Z", "+00:00"))
+            
+            post = post_repo.create(
+                user_id=user_id,
+                content_body=data["content"],
+                hashtags=data.get("hashtags", []),
+                scheduled_for=scheduled_for,
+                status="scheduled" if scheduled_for else "draft",
+                is_ab_test=data.get("isABTest", False),
+                ab_test_variant=data.get("variant"),
+                ab_test_group_id=data.get("abTestGroupId")
+            )
+            
+            logger.info(f"Post created: {post.id}")
+            return jsonify({
+                "postId": post.id,
+                "status": post.status,
+                "scheduledFor": post.scheduled_for.isoformat() if post.scheduled_for else None
+            })
+            
+    except Exception as e:
+        log_error(e, {"action": "create_post", "user_id": user_id})
+        return jsonify({"error": "Failed to create post"}), 500
+
+@app.route('/api/posts', methods=['GET'])
+@require_auth
+def get_user_posts():
+    """Get user's posts"""
+    user_id = g.current_user_id
+    
+    try:
+        with get_db_session() as session:
+            post_repo = PostRepository(session)
+            posts = post_repo.get_by_user(user_id)
+            
+            return jsonify({
+                "posts": [
+                    {
+                        "id": post.id,
+                        "content_body": post.content_body,
+                        "hashtags": post.hashtags,
+                        "status": post.status,
+                        "scheduled_for": post.scheduled_for.isoformat() if post.scheduled_for else None,
+                        "posted_at": post.posted_at.isoformat() if post.posted_at else None,
+                        "created_at": post.created_at.isoformat(),
+                        "is_ab_test": post.is_ab_test,
+                        "ab_test_variant": post.ab_test_variant
+                    }
+                    for post in posts
+                ]
+            })
+            
+    except Exception as e:
+        log_error(e, {"action": "get_posts", "user_id": user_id})
+        return jsonify({"error": "Failed to get posts"}), 500
+
+@app.route('/api/posts/<post_id>', methods=['PUT'])
+@require_auth
+@validate_request_data({
+    "fields": {
+        "content": {"type": "string", "length": {"min": 1, "max": 3000}},
+        "hashtags": {"type": "list"},
+        "scheduledFor": {"type": "string"}
+    }
+})
+def update_post(post_id):
+    """Update post"""
+    data = g.validated_data
+    user_id = g.current_user_id
+    
+    try:
+        with get_db_session() as session:
+            post_repo = PostRepository(session)
+            post = post_repo.get_by_id(post_id)
+            
+            if not post or post.user_id != user_id:
+                return jsonify({"error": "Post not found"}), 404
+            
+            if post.status == "posted":
+                return jsonify({"error": "Cannot edit published post"}), 400
+            
+            # Update fields
+            if "content" in data:
+                post.content_body = data["content"]
+            if "hashtags" in data:
+                post.hashtags = data["hashtags"]
+            if "scheduledFor" in data:
+                post.scheduled_for = datetime.fromisoformat(data["scheduledFor"].replace("Z", "+00:00"))
+                post.status = "scheduled"
+            
+            post.updated_at = datetime.utcnow()
+            
+            logger.info(f"Post updated: {post_id}")
+            return jsonify({"message": "Post updated successfully"})
+            
+    except Exception as e:
+        log_error(e, {"action": "update_post", "user_id": user_id, "post_id": post_id})
+        return jsonify({"error": "Failed to update post"}), 500
+
+@app.route('/api/posts/<post_id>/publish', methods=['POST'])
+@require_auth
+def publish_post(post_id):
+    """Publish post immediately"""
+    user_id = g.current_user_id
+    
+    try:
+        with get_db_session() as session:
+            post_repo = PostRepository(session)
+            post = post_repo.get_by_id(post_id)
+            
+            if not post or post.user_id != user_id:
+                return jsonify({"error": "Post not found"}), 404
+            
+            if post.status == "posted":
+                return jsonify({"error": "Post already published"}), 400
+            
+            # TODO: Integrate with LinkedIn API for actual publishing
+            # For now, just mark as posted
+            post_repo.update_status(
+                post_id,
+                "posted",
+                posted_at=datetime.utcnow(),
+                linkedin_urn=f"urn:li:share:{post_id}"  # Mock URN
+            )
+            
+            logger.info(f"Post published: {post_id}")
+            return jsonify({
+                "message": "Post published successfully",
+                "linkedinUrn": f"urn:li:share:{post_id}"
+            })
+            
+    except Exception as e:
+        log_error(e, {"action": "publish_post", "user_id": user_id, "post_id": post_id})
+        return jsonify({"error": "Failed to publish post"}), 500
     
     try:
         news_api_key = _get_env("NEWS_API_KEY")
@@ -597,85 +961,94 @@ def get_user_analytics():
     
     if not user_id:
         return jsonify({"error": "Missing userId"}), 400
+# Analytics endpoints
+@app.route('/api/analytics', methods=['GET'])
+@require_auth
+def get_analytics():
+    """Get user analytics"""
+    user_id = g.current_user_id
     
-    # Get all user posts
-    user_posts = [post for post in posts.values() if post["user_id"] == user_id]
-    posted_posts = [post for post in user_posts if post["status"] == "posted"]
+    # Parse date parameters
+    from_date_str = request.args.get("from", (datetime.utcnow() - timedelta(days=30)).isoformat())
+    to_date_str = request.args.get("to", datetime.utcnow().isoformat())
     
-    # Aggregate analytics
-    total_posts = len(posted_posts)
-    total_likes = 0
-    total_comments = 0
-    total_shares = 0
-    total_reach = 0
+    try:
+        from_date = datetime.fromisoformat(from_date_str.replace("Z", "+00:00"))
+        to_date = datetime.fromisoformat(to_date_str.replace("Z", "+00:00"))
+    except ValueError:
+        return jsonify({"error": "Invalid date format"}), 400
     
-    post_performance = []
-    
-    for post in posted_posts:
-        post_id = post["$id"]
-        latest_analytics = None
-        
-        # Find latest analytics for this post
-        for key, data in analytics.items():
-            if data['post_id'] == post_id:
-                if not latest_analytics or data['fetched_at'] > latest_analytics['fetched_at']:
-                    latest_analytics = data
-        
-        if not latest_analytics:
-            latest_analytics = _generate_mock_analytics(post_id)
-            analytics[f"{post_id}_{int(time.time())}"] = {
-                'post_id': post_id,
-                **latest_analytics,
-                'fetched_at': datetime.utcnow().isoformat() + "Z"
-            }
-        
-        total_likes += latest_analytics['likes_count']
-        total_comments += latest_analytics['comments_count']
-        total_shares += latest_analytics['shares_count']
-        total_reach += latest_analytics['reach']
-        
-        post_performance.append({
-            "postId": post_id,
-            "content_preview": post["content_body"][:100] + "...",
-            "posted_at": post["posted_at"],
-            "analytics": latest_analytics
-        })
-    
-    # Sort by posted date
-    post_performance.sort(key=lambda x: x['posted_at'], reverse=True)
-    
-    return jsonify({
-        "summary": {
-            "total_posts": total_posts,
-            "total_likes": total_likes,
-            "total_comments": total_comments,
-            "total_shares": total_shares,
-            "total_reach": total_reach,
-            "avg_engagement": (total_likes + total_comments + total_shares) / max(total_reach, 1) * 100
-        },
-        "posts": post_performance[:10]  # Limit to 10 most recent
-    })
+    try:
+        with get_db_session() as session:
+            result = analytics_service.calculate_user_analytics(
+                user_id, from_date, to_date, session
+            )
+            
+            return jsonify(result)
+            
+    except Exception as e:
+        log_error(e, {"action": "get_analytics", "user_id": user_id})
+        return jsonify({"error": "Failed to get analytics"}), 500
 
-@app.route('/api/posts', methods=['GET'])
-def get_posts():
-    """Get all posts for a user"""
-    user_id = request.headers.get("x-user-id") or request.args.get("userId")
-    
-    if not user_id:
-        return jsonify({"error": "Missing userId"}), 400
-    
-    user_posts = [post for post in posts.values() if post["user_id"] == user_id]
-    return jsonify({"posts": user_posts})
+# Background tasks
+def publish_scheduled_posts():
+    """Background task to publish scheduled posts"""
+    try:
+        with get_db_session() as session:
+            post_repo = PostRepository(session)
+            due_posts = post_repo.get_scheduled_posts(datetime.utcnow())
+            
+            for post in due_posts:
+                try:
+                    # TODO: Integrate with LinkedIn API
+                    post_repo.update_status(
+                        post.id,
+                        "posted",
+                        posted_at=datetime.utcnow(),
+                        linkedin_urn=f"urn:li:share:{post.id}"
+                    )
+                    logger.info(f"Published scheduled post: {post.id}")
+                    
+                except Exception as e:
+                    post_repo.update_status(
+                        post.id,
+                        "failed",
+                        publish_error=str(e)
+                    )
+                    log_error(e, {"action": "publish_scheduled", "post_id": post.id})
+                    
+    except Exception as e:
+        log_error(e, {"action": "publish_scheduled_posts"})
 
-@app.route('/api/posts/<post_id>', methods=['GET'])
-def get_post(post_id):
-    """Get a specific post"""
-    if post_id not in posts:
-        return jsonify({"error": "Post not found"}), 404
-    
-    return jsonify(posts[post_id])
+# Schedule background tasks
+scheduler.add_job(
+    func=publish_scheduled_posts,
+    trigger=IntervalTrigger(minutes=5),
+    id='publish_scheduled_posts',
+    name='Publish scheduled posts',
+    replace_existing=True
+)
+
+# Application factory
+def create_app(config_name=None):
+    """Application factory"""
+    return app
 
 if __name__ == '__main__':
-    port = int(os.environ.get('PORT', 5000))
-    debug = os.environ.get('DEBUG', 'false').lower() == 'true'
-    app.run(host='0.0.0.0', port=port, debug=debug)
+    logger.info(f"Starting LinkedIn Agent on {config.host}:{config.port}")
+    logger.info(f"Environment: {config.environment}")
+    
+    try:
+        app.run(
+            host=config.host,
+            port=config.port,
+            debug=config.debug
+        )
+    except KeyboardInterrupt:
+        logger.info("Application shutting down...")
+    except Exception as e:
+        log_error(e, {"action": "app_startup"})
+        raise
+    finally:
+        if scheduler.running:
+            scheduler.shutdown(wait=False)
